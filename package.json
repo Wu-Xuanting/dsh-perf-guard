@@ -1,0 +1,38 @@
+{
+  "name": "dsh-perf-guard",
+  "version": "0.1.0",
+  "description": "Lightweight DSH guard plugin: offload oversized pasted logs to disk with error digest, and detect runaway tool/step loops.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Wu-Xuanting/dsh-perf-guard.git"
+  },
+  "homepage": "https://github.com/Wu-Xuanting/dsh-perf-guard",
+  "bugs": {
+    "url": "https://github.com/Wu-Xuanting/dsh-perf-guard/issues"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "context-guard",
+    "token-optimization"
+  ],
+  "license": "MIT"
+}
