@@ -5,8 +5,8 @@
 
 export const name = 'dsh-perf-guard-client'
 
-const DEFAULT_MIN_LINES = 80
-const DEFAULT_MIN_BYTES = 12 * 1024
+const DEFAULT_MIN_LINES = 20
+const DEFAULT_MIN_BYTES = 2 * 1024
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`
