@@ -1,6 +1,9 @@
 /**
  * dsh-perf-guard client half (Codex-style long-paste-to-document UX).
- * Pure DOM, zero build step, wrapped with DSH window.__ModuleLoader__.load.
+ * 1. Intercepts long pastes and tries to attach directly via DSH's native file input
+ *    (so the real file is sent to AI, rendered as a native bubble, and auto-cleared on send).
+ * 2. Fallback: compact chip above the composer that auto-clears on send, with a single
+ *    non-duplicated placeholder and a fast preview modal.
  */
 
 window.__ModuleLoader__.load({
@@ -26,7 +29,7 @@ window.__ModuleLoader__.load({
       return `pasted-${index}-${stamp}-${lineCount}lines.txt`
     }
 
-    function insertPlaceholder(el, text) {
+    function insertPlaceholderOnce(el, text) {
       try {
         el.focus()
         if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
@@ -42,11 +45,11 @@ window.__ModuleLoader__.load({
           return
         }
         if (el.isContentEditable) {
+          // execCommand already fires a native input event; do NOT dispatch a duplicate InputEvent
           document.execCommand?.('insertText', false, text)
-          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }))
         }
       } catch {
-        // Leave input usable even if programmatic insertion fails
+        // Keep input usable
       }
     }
 
@@ -186,7 +189,7 @@ window.__ModuleLoader__.load({
       body.className = 'dsh-pg-modal-body'
       body.textContent =
         text.length > MAX_MODAL_PREVIEW_CHARS
-          ? `${text.slice(0, MAX_MODAL_PREVIEW_CHARS)}\n\n… [Preview capped at ${formatBytes(MAX_MODAL_PREVIEW_CHARS)} to keep UI smooth. Click "复制全文" for full content.]`
+          ? `${text.slice(0, MAX_MODAL_PREVIEW_CHARS)}\n\n… [Preview capped at ${formatBytes(MAX_MODAL_PREVIEW_CHARS)}. Click "复制全文" for full content.]`
           : text
 
       modal.append(head, body)
@@ -194,16 +197,25 @@ window.__ModuleLoader__.load({
       document.body.appendChild(mask)
     }
 
-    function tryAttachAsFile(targetEl, file) {
+    function tryAttachNative(targetEl, file) {
       try {
         const dt = new DataTransfer()
         dt.items.add(file)
-        const form = targetEl.closest('form') || targetEl.parentElement?.parentElement || targetEl.parentElement
-        const fileInput = form?.querySelector?.('input[type="file"]')
-        if (fileInput) {
-          fileInput.files = dt.files
-          fileInput.dispatchEvent(new Event('change', { bubbles: true }))
-          return true
+
+        // 1. Try local and global file inputs (DSH composer attaches via hidden input[type="file"])
+        const scopes = [
+          targetEl.closest('form'),
+          targetEl.parentElement?.parentElement?.parentElement,
+          document,
+        ].filter(Boolean)
+
+        for (const scope of scopes) {
+          const input = scope.querySelector?.('input[type="file"]')
+          if (input) {
+            input.files = dt.files
+            input.dispatchEvent(new Event('change', { bubbles: true }))
+            return true
+          }
         }
       } catch {
         // Fall back to chip bar
@@ -212,7 +224,6 @@ window.__ModuleLoader__.load({
     }
 
     function getOrCreateBar(targetEl) {
-      // Place bar ABOVE the composer wrapper so it never overlaps the input placeholder
       const form = targetEl.closest('form')
       const outer = form || targetEl.parentElement?.parentElement || targetEl.parentElement
       if (!outer || !outer.parentElement) return null
@@ -223,6 +234,10 @@ window.__ModuleLoader__.load({
         outer.parentElement.insertBefore(bar, outer)
       }
       return bar
+    }
+
+    function clearAllBars() {
+      document.querySelectorAll('.dsh-pg-bar').forEach((bar) => bar.remove())
     }
 
     function apply(ctx, userConfig = {}) {
@@ -250,8 +265,10 @@ window.__ModuleLoader__.load({
         const fileName = makeDocName(pasteIndex, lines.length)
         const file = new File([text], fileName, { type: 'text/plain' })
 
-        if (tryAttachAsFile(target, file)) return
+        // Best path: hand the real File straight to DSH's native attachment uploader
+        if (tryAttachNative(target, file)) return
 
+        // Fallback path: compact chip above composer + single clean placeholder
         const bar = getOrCreateBar(target)
         const chip = document.createElement('span')
         chip.className = 'dsh-pg-chip'
@@ -280,12 +297,26 @@ window.__ModuleLoader__.load({
         chip.append(label, meta, previewBtn, removeBtn)
         bar?.appendChild(chip)
 
-        insertPlaceholder(target, `[Pasted document #${pasteIndex}: ${fileName} (${lines.length} lines, ${formatBytes(bytes)})]`)
+        insertPlaceholderOnce(target, `[Pasted document #${pasteIndex}: ${fileName} (${lines.length} lines, ${formatBytes(bytes)})]`)
+      }
+
+      // Clear fallback chips automatically when the user submits with Enter
+      const onKeyDown = (event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+          const t = event.target
+          if (t && (t.tagName === 'TEXTAREA' || t.isContentEditable)) {
+            setTimeout(clearAllBars, 50)
+          }
+        }
       }
 
       document.addEventListener('paste', onPaste, true)
+      document.addEventListener('keydown', onKeyDown, true)
       if (typeof ctx?.effect === 'function') {
-        ctx.effect(() => () => document.removeEventListener('paste', onPaste, true), `${name}: paste listener`)
+        ctx.effect(() => () => {
+          document.removeEventListener('paste', onPaste, true)
+          document.removeEventListener('keydown', onKeyDown, true)
+        }, `${name}: listeners`)
       }
     }
 
