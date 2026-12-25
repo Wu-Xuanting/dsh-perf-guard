@@ -1,6 +1,6 @@
 {
   "name": "dsh-perf-guard",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Codex-style long-paste-to-document UX + immutable pre-step offloading for DeepSeek Harness (0.3.0-rc.5+).",
   "type": "module",
   "main": "index.js",

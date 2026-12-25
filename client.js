@@ -3,7 +3,11 @@
  * Pure ESM + DOM, zero build step, zero framework/runtime version coupling.
  */
 
-export const name = 'dsh-perf-guard-client'
+window.__ModuleLoader__.load({
+  id: 'dsh-perf-guard',
+  factory: () => {
+    const name = 'dsh-perf-guard-client'
+    const inject = []
 
 const DEFAULT_MIN_LINES = 20
 const DEFAULT_MIN_BYTES = 2 * 1024
@@ -117,7 +121,7 @@ function getOrCreateBar(targetEl) {
   return bar
 }
 
-export function apply(ctx, userConfig = {}) {
+    function apply(ctx, userConfig = {}) {
   if (typeof document === 'undefined' || typeof window === 'undefined') return
   const minLines = userConfig.minLines ?? DEFAULT_MIN_LINES
   const minBytes = userConfig.minBytes ?? DEFAULT_MIN_BYTES
@@ -188,4 +192,6 @@ export function apply(ctx, userConfig = {}) {
   }
 }
 
-export default { name, apply }
+    return { name, inject, apply }
+  },
+})
