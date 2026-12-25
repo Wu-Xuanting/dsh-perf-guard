@@ -24,7 +24,7 @@ Long coding sessions often slow down and burn millions of tokens due to three pa
 From GitHub:
 
 ```bash
-dsh plugin --profile desktop add github:Wu-Xuanting/dsh-perf-guard#v0.1.0
+dsh plugin --profile desktop add github:Wu-Xuanting/dsh-perf-guard#v0.2.0
 ```
 
 From a local directory:
