@@ -1,15 +1,17 @@
 {
   "name": "dsh-perf-guard",
-  "version": "0.2.0",
-  "description": "Lightweight DSH guard plugin: offload oversized pasted logs to disk with error digest, and detect runaway tool/step loops.",
+  "version": "0.3.0",
+  "description": "Codex-style long-paste-to-document UX + immutable pre-step offloading for DeepSeek Harness (0.3.0-rc.5+).",
   "type": "module",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "client.js",
     "cordis.patch.yml",
     "README.md",
     "LICENSE"
@@ -25,6 +27,10 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
     }
   },
   "keywords": [
