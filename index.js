@@ -8,6 +8,8 @@ export const name = 'dsh-perf-guard'
 export const DEFAULT_CONFIG = {
   /** Offload user text or tool output larger than this many UTF-8 bytes */
   maxTextBytes: 16 * 1024,
+  /** Offload oversized AGENTS.md / agent-instructions larger than this */
+  maxInstructionsBytes: 12 * 1024,
   /** Number of leading lines to keep in preview */
   headLines: 20,
   /** Number of trailing lines to keep in preview */
@@ -24,6 +26,8 @@ export const DEFAULT_CONFIG = {
 
 const ERROR_LINE_RE =
   /(\[ERROR\]|\b(ERROR|FATAL|FAILURE|BUILD FAILURE|Exception|Traceback|SyntaxError|TypeError|ReferenceError|ENOENT|ECONNREFUSED|Could not resolve|Could not find|Cannot find)\b|Caused by:)/i
+
+const MARKER_PREFIX = '[dsh-perf-guard: offloaded'
 
 /**
  * Extract unique error-like lines from large text while preserving order.
@@ -44,28 +48,46 @@ export function extractErrorLines(lines, maxLines = DEFAULT_CONFIG.maxErrorLines
 }
 
 /**
+ * Extract Markdown heading outline for oversized AGENTS.md / instructions.
+ */
+export function extractHeadings(lines, maxHeadings = 50) {
+  const out = []
+  for (let i = 0; i < lines.length; i++) {
+    if (/^#{1,4}\s+\S/.test(lines[i])) {
+      out.push(`L${i + 1}: ${lines[i].trim().slice(0, 140)}`)
+      if (out.length >= maxHeadings) break
+    }
+  }
+  return out
+}
+
+/**
  * Persist oversized text to disk and return a compact digest suitable for LLM context.
  */
 export function slimLargeText(text, options = {}) {
   const cfg = { ...DEFAULT_CONFIG, ...options }
-  if (typeof text !== 'string') return { changed: false, text }
+  if (typeof text !== 'string' || text.startsWith(MARKER_PREFIX)) {
+    return { changed: false, text }
+  }
+  const threshold = cfg.isInstructions ? cfg.maxInstructionsBytes : cfg.maxTextBytes
   const bytes = Buffer.byteLength(text, 'utf8')
-  if (bytes <= cfg.maxTextBytes) return { changed: false, text, bytes }
+  if (bytes <= threshold) return { changed: false, text, bytes }
 
   const label = cfg.label || 'input'
   fs.mkdirSync(cfg.cacheDir, { recursive: true })
   const hash = crypto.createHash('sha1').update(text).digest('hex').slice(0, 10)
   const filePath = path.join(cfg.cacheDir, `${Date.now()}-${label}-${hash}.log`)
-  fs.writeFileSync(filePath, text, 'utf8')
+  if (!fs.existsSync(filePath)) {
+    fs.writeFileSync(filePath, text, 'utf8')
+  }
 
   const lines = text.split(/\r?\n/)
   const head = lines.slice(0, cfg.headLines).join('\n')
   const tail = lines.slice(Math.max(cfg.headLines, lines.length - cfg.tailLines)).join('\n')
-  const errors = extractErrorLines(lines, cfg.maxErrorLines)
   const kb = (bytes / 1024).toFixed(1)
 
   const parts = [
-    `[dsh-perf-guard: offloaded oversized ${label}]`,
+    `${MARKER_PREFIX} oversized ${label}]`,
     `Original size: ${kb} KB (${lines.length} lines). Full content saved to: ${filePath}`,
     `Use read (with line range) or grep on that file if you need more details.`,
     '',
@@ -73,12 +95,19 @@ export function slimLargeText(text, options = {}) {
     head,
   ]
 
-  if (errors.length > 0) {
-    parts.push('', `--- Key error lines (${errors.length} deduplicated) ---`, errors.join('\n'))
-  }
-
-  if (lines.length > cfg.headLines) {
-    parts.push('', `--- Tail (${Math.min(cfg.tailLines, lines.length)} lines) ---`, tail)
+  if (cfg.isInstructions) {
+    const headings = extractHeadings(lines)
+    if (headings.length > 0) {
+      parts.push('', `--- Outline (${headings.length} headings) ---`, headings.join('\n'))
+    }
+  } else {
+    const errors = extractErrorLines(lines, cfg.maxErrorLines)
+    if (errors.length > 0) {
+      parts.push('', `--- Key error lines (${errors.length} deduplicated) ---`, errors.join('\n'))
+    }
+    if (lines.length > cfg.headLines) {
+      parts.push('', `--- Tail (${Math.min(cfg.tailLines, lines.length)} lines) ---`, tail)
+    }
   }
 
   const slimmed = parts.join('\n')
@@ -89,8 +118,35 @@ export function slimLargeText(text, options = {}) {
     slimmedBytes: Buffer.byteLength(slimmed, 'utf8'),
     filePath,
     lineCount: lines.length,
-    errorCount: errors.length,
   }
+}
+
+/**
+ * Slim oversized text parts in a message array in place.
+ */
+export function slimMessages(messages, cfg, logger) {
+  if (!Array.isArray(messages)) return 0
+  let count = 0
+  for (const msg of messages) {
+    if (!msg || !Array.isArray(msg.content)) continue
+    const role = msg.role || 'unknown'
+    const kind = msg.source?.kind
+    const isInstructions = kind === 'agent-instructions'
+    const label = isInstructions ? 'agent-instructions' : role === 'tool' ? 'tool-result' : role
+    for (const part of msg.content) {
+      if (part?.type === 'text' && typeof part.text === 'string') {
+        const res = slimLargeText(part.text, { ...cfg, label, isInstructions })
+        if (res.changed) {
+          part.text = res.text
+          count += 1
+          logger?.info?.(
+            `[${name}] offloaded ${label} ${(res.bytes / 1024).toFixed(1)} KB -> ${(res.slimmedBytes / 1024).toFixed(1)} KB (${res.filePath})`,
+          )
+        }
+      }
+    }
+  }
+  return count
 }
 
 /**
@@ -142,64 +198,76 @@ export class LoopTracker {
 }
 
 /**
- * Cordis plugin entry point for DeepSeek Harness.
+ * Count steps/tools since the last real user message and build a convergence reminder if needed.
+ */
+export function buildLoopReminder(messages, cfg) {
+  if (!Array.isArray(messages)) return null
+  let lastUserIdx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m?.role === 'user' && (!m.source?.kind || m.source.kind === 'user')) {
+      lastUserIdx = i
+      break
+    }
+  }
+  const slice = messages.slice(lastUserIdx + 1)
+  const steps = slice.filter((m) => m?.role === 'assistant').length
+  if (steps >= cfg.stepWarnThreshold) {
+    return `<system-reminder>[dsh-perf-guard] This turn has reached ${steps} assistant steps. Stop small serial probes: summarize what you know, batch remaining checks, or ask the user to narrow scope.</system-reminder>`
+  }
+  return null
+}
+
+/**
+ * Cordis plugin entry point for DeepSeek Harness (0.3.0-rc.5+).
  */
 export function apply(ctx, userConfig = {}) {
   const cfg = { ...DEFAULT_CONFIG, ...userConfig }
   const logger = typeof ctx.logger === 'function' ? ctx.logger(name) : console
-  const tracker = new LoopTracker(cfg)
 
-  const safeOn = (event, handler) => {
-    try {
-      if (typeof ctx.on === 'function') {
-        ctx.on(event, handler)
-      }
-    } catch (err) {
-      logger.warn?.(`[${name}] failed to hook event ${event}:`, err?.message || err)
-    }
-  }
-
-  // Turn/step/tool lifecycle hooks (gracefully no-op if a runtime uses a different event name)
-  safeOn('turn/start', () => tracker.reset())
-  safeOn('step/start', () => {
-    const reminder = tracker.onStep()
-    if (reminder) logger.info?.(reminder)
-  })
-  safeOn('tool/call', (payload) => {
-    const toolName = payload?.name || payload?.toolName || 'unknown'
-    const args = payload?.arguments ?? payload?.input ?? ''
-    const reminder = tracker.onToolCall(toolName, args)
-    if (reminder) logger.info?.(reminder)
-  })
-
-  // Guard oversized user text before it enters the model context
-  const slimContentParts = (content, label) => {
-    if (!Array.isArray(content)) return
-    for (const part of content) {
-      if (part?.type === 'text' && typeof part.text === 'string') {
-        const res = slimLargeText(part.text, { ...cfg, label })
-        if (res.changed) {
-          part.text = res.text
-          logger.info?.(
-            `[${name}] offloaded ${label} ${(res.bytes / 1024).toFixed(1)} KB -> ${(res.slimmedBytes / 1024).toFixed(1)} KB (${res.filePath})`,
-          )
+  const attachToAgent = (agent) => {
+    const targetCtx = agent?.ctx || ctx
+    const register = () =>
+      targetCtx.on('agent/pre-step', async (payload, next) => {
+        try {
+          const messages = payload?.messages
+          if (Array.isArray(messages)) {
+            slimMessages(messages, cfg, logger)
+            const reminder = buildLoopReminder(messages, cfg)
+            if (reminder) {
+              const already = messages.some(
+                (m) =>
+                  Array.isArray(m?.content) &&
+                  m.content.some((p) => typeof p?.text === 'string' && p.text.includes('[dsh-perf-guard] This turn has reached')),
+              )
+              if (!already) {
+                messages.push({ role: 'user', content: [{ type: 'text', text: reminder }] })
+                logger.info?.(`[${name}] injected step-limit reminder`)
+              }
+            }
+          }
+        } catch (err) {
+          logger.warn?.(`[${name}] pre-step guard error:`, err?.message || err)
         }
-      }
+        return typeof next === 'function' ? next() : undefined
+      })
+
+    if (typeof targetCtx.effect === 'function') {
+      targetCtx.effect(() => {
+        const stop = register()
+        return () => {
+          if (typeof stop === 'function') stop()
+        }
+      }, `${name}: pre-step guard`)
+    } else {
+      register()
     }
   }
 
-  safeOn('user/message', (payload) => {
-    slimContentParts(payload?.content, 'user-paste')
-  })
-
-  // Guard oversized tool results (replaces dsh-context-guard pruning)
-  safeOn('tool/result', (payload) => {
-    const toolName = payload?.name || payload?.meta?.toolName || 'tool'
-    slimContentParts(payload?.message?.content ?? payload?.content, `tool-${toolName}`)
-  })
+  ctx.on('agent/created', ({ agent }) => attachToAgent(agent))
 
   logger.info?.(
-    `[${name}] active (maxTextBytes=${cfg.maxTextBytes}, stepWarn=${cfg.stepWarnThreshold}, repeatWarn=${cfg.repeatWarnThreshold})`,
+    `[${name}] active via agent/created -> agent/pre-step (maxTextBytes=${cfg.maxTextBytes}, maxInstructionsBytes=${cfg.maxInstructionsBytes}, stepWarn=${cfg.stepWarnThreshold})`,
   )
 }
 
