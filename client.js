@@ -242,8 +242,8 @@ window.__ModuleLoader__.load({
 
     function apply(ctx, userConfig = {}) {
       if (typeof document === 'undefined' || typeof window === 'undefined') return
-      const minLines = userConfig.minLines ?? DEFAULT_MIN_LINES
-      const minBytes = userConfig.minBytes ?? DEFAULT_MIN_BYTES
+      const minLines = Number(userConfig?.minLines) > 0 ? Number(userConfig.minLines) : DEFAULT_MIN_LINES
+      const minBytes = Number(userConfig?.minBytes) > 0 ? Number(userConfig.minBytes) : DEFAULT_MIN_BYTES
       let pasteIndex = 0
 
       ensureStyles()
