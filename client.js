@@ -12,8 +12,8 @@ window.__ModuleLoader__.load({
     const name = 'dsh-perf-guard-client'
     const inject = []
 
-    const DEFAULT_MIN_LINES = 20
-    const DEFAULT_MIN_BYTES = 2 * 1024
+    const DEFAULT_MIN_LINES = 80
+    const DEFAULT_MIN_BYTES = 8 * 1024
     const MAX_MODAL_PREVIEW_CHARS = 80 * 1024
 
     function formatBytes(bytes) {
